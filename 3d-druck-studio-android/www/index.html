@@ -481,11 +481,13 @@ function syncAll(){
 }
 function bind(inp,get){syncs.push(()=>{if(inp!==document.activeElement)inp.value=rnd(get());});}
 function numField(label,get,set,o={}){
-  const inp=h('input',{type:'number',inputmode:'decimal',step:'any',value:rnd(get())});
+  const inp=h('input',{type:'number',step:'any',value:rnd(get())});
+  if(o.min===undefined||o.min<0)inp.removeAttribute('inputmode');else inp.setAttribute('inputmode','decimal');
   inp.addEventListener('input',()=>{const v=parseFloat(inp.value);if(!isFinite(v))return;set(clamp(v,o.min??-1e6,o.max??1e6));});
   inp.addEventListener('blur',()=>{inp.value=rnd(get());});
   bind(inp,get);
-  return h('label',{class:'f'},h('span',{},label),inp,h('em',{},o.unit??'mm'));
+  const neg=(o.min===undefined||o.min<0)?h('button',{class:'btn sm',type:'button',title:'Vorzeichen wechseln',onclick:e=>{e.preventDefault();set(clamp(-get(),o.min??-1e6,o.max??1e6));inp.value=rnd(get());}},'±'):null;
+  return h('label',{class:'f'},h('span',{},label),neg,inp,h('em',{},o.unit??'mm'));
 }
 function renderTabs(){
   const t=$('#tabs');t.replaceChildren(...[['add','Neu'],['obj','Objekt'],['exp','Export']].map(([k,l])=>
@@ -530,10 +532,11 @@ function panelObj(c){
   ['X','Y','Z'].forEach((ax,i)=>{
     const rg=h('input',{type:'range',min:-180,max:180,step:1,value:o.rot[i],oninput:e=>{o.rot[i]=+e.target.value;updateObj(o);}});
     syncs.push(()=>{rg.value=o.rot[i];});
-    const nb=h('input',{type:'number',inputmode:'decimal',step:'any',value:rnd(o.rot[i])});
+    const nb=h('input',{type:'number',step:'any',value:rnd(o.rot[i])});
     nb.addEventListener('input',()=>{const v=parseFloat(nb.value);if(isFinite(v)){o.rot[i]=clamp(v,-360,360);updateObj(o);}});
     bind(nb,()=>o.rot[i]);
     c.append(h('div',{class:'f'},h('span',{style:'flex:0 0 18px'},ax),rg,nb,h('em',{},'°'),
+      h('button',{class:'btn sm',onclick:()=>{o.rot[i]=-o.rot[i];updateObj(o);}},'±'),
       h('button',{class:'btn sm',onclick:()=>{o.rot[i]=((o.rot[i]+90+180)%360)-180;updateObj(o);}},'+90')));
   });
   c.append(h('h3',{},'Größe'));
