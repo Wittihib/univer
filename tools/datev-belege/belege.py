@@ -15,6 +15,7 @@ import anthropic
 import pydantic
 
 import extf
+import kreditoren
 
 MODELL = "claude-opus-5-6"
 
@@ -51,6 +52,9 @@ class Position(pydantic.BaseModel):
 
 class Rechnung(pydantic.BaseModel):
     lieferant: str
+    lieferant_ustid: str = pydantic.Field(
+        description="USt-IdNr des Rechnungsausstellers (nicht des Empfaengers), leer falls keine"
+    )
     rechnungsnummer: str
     rechnungsdatum: str = pydantic.Field(description="JJJJ-MM-TT")
     waehrung: str = pydantic.Field(description="ISO-Code, z. B. EUR")
@@ -138,13 +142,19 @@ def kontieren(r: Rechnung, gegenkonto: int, wj_beginn: date) -> tuple[list[extf.
     ], []
 
 
+def ohne_formel(wert: str) -> str:
+    """Fuehrende Formelzeichen entschaerfen (Excel)."""
+    return "'" + wert if wert.startswith(("=", "+", "-", "@")) else wert
+
+
 def main(argv: list[str] | None = None, client: anthropic.Anthropic | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("ordner", type=Path, help="Ordner mit PDF-Rechnungen")
     ap.add_argument("--berater", type=int, required=True)
     ap.add_argument("--mandant", type=int, required=True)
     ap.add_argument("--wj-beginn", type=date.fromisoformat, required=True, metavar="JJJJ-MM-TT")
-    ap.add_argument("--gegenkonto", type=int, default=70000, help="Kreditorenkonto (Standard: 70000)")
+    ap.add_argument("--kreditoren", type=Path, default=Path("kreditoren.csv"), help="Konto;Name;USt-IdNr")
+    ap.add_argument("--sammelkonto", type=int, help="Unbekannte Lieferanten hierauf buchen, z. B. 70000")
     ap.add_argument("--ausgabe", type=Path, default=Path("ausgabe"))
     args = ap.parse_args(argv)
 
@@ -152,7 +162,19 @@ def main(argv: list[str] | None = None, client: anthropic.Anthropic | None = Non
     if not pdfs:
         print(f"Keine PDF-Dateien in {args.ordner}", file=sys.stderr)
         return 1
+    if args.sammelkonto is not None and args.sammelkonto not in kreditoren.BEREICH:
+        ap.error("--sammelkonto muss zwischen 70000 und 99999 liegen")
+    try:
+        stamm = kreditoren.laden(args.kreditoren)
+    except FileNotFoundError:
+        if args.sammelkonto is None:
+            print(f"{args.kreditoren} fehlt. Alle Lieferanten landen in der Pruefliste.", file=sys.stderr)
+        stamm = kreditoren.Kreditoren()
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
     client = client or anthropic.Anthropic()
+    neu: dict[str, tuple[str, str]] = {}
 
     monate: dict[str, list[extf.Buchung]] = {}
     pruefen: list[tuple[str, str]] = []
@@ -166,8 +188,23 @@ def main(argv: list[str] | None = None, client: anthropic.Anthropic | None = Non
         except (anthropic.APIError, RuntimeError, pydantic.ValidationError, OSError) as e:
             pruefen.append((pdf.name, f"Fehler beim Auslesen: {e}"))
             continue
-        buchungen, gruende = kontieren(rechnung, args.gegenkonto, args.wj_beginn)
-        schluessel = (rechnung.lieferant.casefold().strip(), extf.belegnummer(rechnung.rechnungsnummer))
+        konto, grund = stamm.finden(rechnung.lieferant, rechnung.lieferant_ustid)
+        unbekannt = grund.startswith("Kreditor unbekannt")
+        if unbekannt:
+            neu.setdefault(
+                kreditoren.name_schluessel(rechnung.lieferant),
+                (rechnung.lieferant, kreditoren.ustid_schluessel(rechnung.lieferant_ustid)),
+            )
+            if args.sammelkonto is not None:
+                konto, grund = args.sammelkonto, ""
+        buchungen, gruende = kontieren(rechnung, konto or 0, args.wj_beginn)
+        if grund:
+            buchungen, gruende = [], gruende + [grund]
+        # Beim Sammelkonto trennt erst der Name die Lieferanten
+        schluessel = (
+            kreditoren.name_schluessel(rechnung.lieferant) if unbekannt else str(konto),
+            extf.belegnummer(rechnung.rechnungsnummer),
+        )
         if not gruende and schluessel in gesehen:
             buchungen, gruende = [], ["Moegliche Dublette"]
         if gruende:
@@ -190,8 +227,17 @@ def main(argv: list[str] | None = None, client: anthropic.Anthropic | None = Non
         w = csv.writer(f, delimiter=";")
         w.writerow(["Datei", "Grund"])
         for datei, grund in pruefen:
-            # fuehrende Formelzeichen entschaerfen (Excel)
-            w.writerow(["'" + v if v.startswith(("=", "+", "-", "@")) else v for v in (datei, grund)])
+            w.writerow([ohne_formel(datei), ohne_formel(grund)])
+    # Vorschlagsliste: Konto selbst eintragen, dann nach kreditoren.csv uebernehmen
+    vorschlag = args.ausgabe / "kreditoren_neu.csv"
+    vorschlag.unlink(missing_ok=True)
+    if neu:
+        with vorschlag.open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f, delimiter=";")
+            w.writerow(kreditoren.KOPF)
+            for name, ustid in neu.values():
+                w.writerow(["", ohne_formel(name), ustid])
+        print(f"{len(neu)} unbekannte(r) Lieferant(en): {vorschlag}")
     print(f"{len(pruefen)} Beleg(e) zur manuellen Pruefung")
     return 0
 

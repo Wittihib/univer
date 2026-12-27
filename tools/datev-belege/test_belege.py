@@ -2,15 +2,18 @@ import csv
 from datetime import date
 from types import SimpleNamespace
 
+import pytest
+
 import belege
 import extf
+import kreditoren
 
 WJ = date(2026, 1, 1)
 
 
 def rechnung(**kw):
     daten = dict(
-        lieferant="Muster GmbH", rechnungsnummer="RE 2026.17", rechnungsdatum="2026-03-05",
+        lieferant="Muster GmbH", lieferant_ustid="DE 123 456 789", rechnungsnummer="RE 2026.17", rechnungsdatum="2026-03-05",
         waehrung="EUR", art="rechnung", gesamtbrutto="119.00", pruefhinweise=[],
         positionen=[belege.Position(konto=4930, steuersatz=19, brutto="119.00", beschreibung="Papier")],
     )
@@ -43,13 +46,45 @@ def test_zweifel_werden_nicht_gebucht():
 
 
 def test_gesamtlauf_mit_dublette(tmp_path):
+    stamm = tmp_path / "k.csv"
+    stamm.write_text("Konto;Name;USt-IdNr\n70010;Müller & Co;\n70001;Muster GmbH;DE123456789\n", encoding="cp1252")
     for name in ("a.pdf", "b.PDF"):
         (tmp_path / name).write_bytes(b"%PDF-1.4 test")
     antwort = SimpleNamespace(stop_reason="end_turn", parsed_output=rechnung())
     client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(parse=lambda **kw: antwort)))
     aus = tmp_path / "aus"
     code = belege.main([str(tmp_path), "--berater", "1001", "--mandant", "1",
-                        "--wj-beginn", "2026-01-01", "--ausgabe", str(aus)], client=client)
+                        "--wj-beginn", "2026-01-01", "--ausgabe", str(aus), "--kreditoren", str(stamm)], client=client)
     assert code == 0
     assert len((aus / "EXTF_Buchungsstapel_202603.csv").read_bytes().splitlines()) == 3
+    assert b";70001;" in (aus / "EXTF_Buchungsstapel_202603.csv").read_bytes()
+    assert not (aus / "kreditoren_neu.csv").exists()
     assert "Dublette" in (aus / "pruefliste.csv").read_text(encoding="utf-8-sig")
+
+
+def test_kreditorenzuordnung():
+    k = kreditoren.Kreditoren()
+    k.eintragen(70001, "Muster GmbH", "DE123456789")
+    k.eintragen(70002, "Andere AG")
+    assert k.finden("MUSTER  GmbH.", "")[0] == 70001
+    assert k.finden("Neuer Name", "de 123456789")[0] == 70001
+    assert k.finden("Muster AG", "")[0] is None
+    assert k.finden("Muster GmbH", "DE999999999")[0] is None
+    assert k.finden("Andere AG", "DE123456789")[0] is None
+    for konto, name in ((1600, "X"), (70003, "Muster GmbH")):
+        with pytest.raises(ValueError):
+            k.eintragen(konto, name)
+
+
+def test_unbekannter_lieferant(tmp_path):
+    (tmp_path / "a.pdf").write_bytes(b"%PDF-1.4 test")
+    antwort = SimpleNamespace(stop_reason="end_turn", parsed_output=rechnung())
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(parse=lambda **kw: antwort)))
+    aus = tmp_path / "aus"
+    basis = [str(tmp_path), "--berater", "1001", "--mandant", "1", "--wj-beginn", "2026-01-01",
+             "--ausgabe", str(aus), "--kreditoren", str(tmp_path / "fehlt.csv")]
+    assert belege.main(basis, client=client) == 0
+    assert not list(aus.glob("EXTF_*"))
+    assert "Muster GmbH;DE123456789" in (aus / "kreditoren_neu.csv").read_text(encoding="utf-8-sig")
+    assert belege.main(basis + ["--sammelkonto", "70000"], client=client) == 0
+    assert b";70000;" in (aus / "EXTF_Buchungsstapel_202603.csv").read_bytes()

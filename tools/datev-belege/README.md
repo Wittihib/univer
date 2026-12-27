@@ -21,11 +21,32 @@ Ergebnis in `ausgabe/` (alte Stapel dort werden bei jedem Lauf ersetzt):
 
 Import: Bestand → Importieren → Stapelverarbeitung.
 
+## Kreditoren
+
+`kreditoren.csv` im Arbeitsordner (oder `--kreditoren PFAD`), Semikolon-getrennt:
+
+```
+Konto;Name;USt-IdNr
+70001;Muster GmbH;DE123456789
+70001;Muster Handels GmbH;
+70002;Beispiel AG;
+```
+
+- Zuordnung über USt-IdNr, sonst über den Namen (Groß/Klein und Satzzeichen egal, sonst exakt).
+- Mehrere Zeilen je Konto sind als Alias erlaubt.
+- Widersprüche zwischen Name und USt-IdNr landen in der Prüfliste.
+- Unbekannte Lieferanten werden nicht gebucht. Sie stehen in `ausgabe/kreditoren_neu.csv`:
+  Konto eintragen, Zeilen nach `kreditoren.csv` kopieren, neu starten.
+- Mit `--sammelkonto 70000` werden Unbekannte stattdessen auf dieses Konto gebucht.
+
+Ein neuer Lauf liest alle PDFs im Ordner erneut (kostet erneut) und erzeugt die Stapel neu.
+Schon importierte Belege vorher aus dem Ordner nehmen, sonst werden sie doppelt gebucht.
+
 ## Vor dem ersten echten Einsatz
 
 - Testimport in einem Testbestand. Besonders die BU-Schlüssel 9 (19 %) und 8 (7 %) prüfen.
 - Kontenliste `KONTEN` in `belege.py` an das Mandat anpassen.
-- Gegenkonto ist pauschal 70000 (`--gegenkonto`). Es gibt keine Kreditorenzuordnung.
+- Die Kreditorenkonten aus `kreditoren.csv` in DATEV mit Stammdaten anlegen.
 - Jede Buchung gegen den Beleg prüfen, die Auslese kann falsch sein.
 - Datenschutz (AVV, § 203 StGB, § 62a StBerG) vor Mandantendaten klären.
 
