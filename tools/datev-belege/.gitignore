@@ -1,0 +1,7 @@
+*.pdf
+*.PDF
+*.csv
+belege/
+ausgabe/
+__pycache__/
+.venv/
