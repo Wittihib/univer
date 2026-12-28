@@ -6,7 +6,7 @@ body{font:16px sans-serif;margin:0;padding:12px;background:#f4f5f7;color:#1b1f24
 h1{font-size:20px;margin:0 0 10px}
 .card{background:#fff;border-radius:10px;padding:12px;margin-bottom:10px}
 label{display:block;margin:6px 0;font-size:13px;color:#555}
-select,input[type=file]{width:100%;font-size:15px;padding:6px;box-sizing:border-box}
+input,button.go{width:100%;font-size:15px;padding:8px;box-sizing:border-box;margin-top:2px}
 .tiles{display:flex;gap:8px;margin-bottom:10px}
 .tile{flex:1;border:2px solid transparent;text-align:left;background:#fff;border-radius:10px;padding:10px;font:inherit;color:inherit}
 .tile.on{border-color:#1f5fa8}.tile b{display:block;font-size:26px}.tile small{color:#555}
@@ -16,147 +16,58 @@ table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
 td{border-top:1px solid #e3e5e8;padding:4px 2px}td:last-child{text-align:right}
 </style></head><body>
 <h1>Beleg-Übersicht</h1>
-<div class="card"><label>Export aus FLOWWER laden (Excel .xlsx oder CSV)<input type="file" id="file"></label><div id="info"></div></div>
-<details class="card" id="setup" hidden><summary><span>Spalten und Status zuordnen</span></summary><div id="cols"></div><div id="map"></div></details>
+<div class="card"><div id="info">Lade …</div><button class="go" id="reload">Aktualisieren</button></div>
+<details class="card" id="setup"><summary><span>Zugang</span></summary>
+<label>FLOWWER-Kontokennung (der Teil vor .flowwer.de)<input id="account" autocapitalize="off" autocomplete="off"></label>
+<label>OData-Token (nur lesend)<input id="token" type="password" autocomplete="off"></label>
+<label>Nur Unternehmen (optional, z. B. GLC)<input id="company" autocomplete="off"></label>
+<button class="go" id="save">Speichern und abrufen</button></details>
 <div class="tiles" id="tiles"></div>
 <div id="list"></div>
-<script src="fflate.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
-const FIELDS = {flow:['Flow', /flow(?!wer)|workflow/i], status:['Status', /status|stufe|zustand/i], lieferant:['Lieferant', /lieferant|kreditor|supplier|firma|absender/i],
-  datum:['Datum', /eingang|hochgeladen|upload|belegdatum|rechnungsdatum|datum/i], nummer:['Belegnummer', /(rechnungs|beleg).*(nr|nummer)|nummer/i],
-  betrag:['Betrag', /brutto|betrag|summe|gesamt/i]};
-const GROUPS = {u:'Ungestartet', b:'In Bearbeitung', x:'Nicht anzeigen'};
-let header = [], rows = [], col = {}, tab = 'u', loadedAt = Date.now();
-const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(k)) || {}; localStorage.setItem(k, JSON.stringify(v)); } catch (e) { return {}; } };
-let statusMap = store('statusMap');
-
-function guess(v) {
-  if (/ungestartet|nicht gestartet|neu\b|eingang|offen/i.test(v)) return 'u';
-  if (/bearbeit|pr(ü|ue)f|freigabe|gestartet|laufend|wartet|stufe/i.test(v) && !/freigegeben|abgeschlossen/i.test(v)) return 'b';
-  return 'x';
+const GROUPS = {u:'Ungestartet', b:'In Bearbeitung'};
+let rows = [], tab = 'u';
+const money = list => {
+  const sums = {};
+  list.forEach(r => { const c = r.waehrung || 'EUR'; sums[c] = (sums[c] || 0) + r.betrag; });
+  return Object.entries(sums).map(([c, n]) => n.toLocaleString('de-DE', {minimumFractionDigits:2, maximumFractionDigits:2}) + ' ' + (c === 'EUR' ? '€' : c)).join(' + ');
+};
+const date = s => s.replace(/^(\d{4})-(\d\d)-(\d\d).*$/, '$3.$2.$1');
+function group(list, key, empty) {
+  const map = new Map();
+  list.forEach(r => { const k = r[key] || empty; if (!map.has(k)) map.set(k, []); map.get(k).push(r); });
+  return [...map].sort((a, b) => a[0].localeCompare(b[0], 'de'));
 }
-function parseCsv(text) {
-  const first = text.split(/\r?\n/).slice(0, 5).join('\n');
-  const d = [';', '\t', ','].sort((a, b) => first.split(b).length - first.split(a).length)[0];
-  const out = []; let row = [], cell = '', q = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
-    else if (c === '"' && cell === '') q = true;
-    else if (c === d) { row.push(cell); cell = ''; }
-    else if (c === '\n') { row.push(cell); out.push(row); row = []; cell = ''; }
-    else if (c !== '\r') cell += c;
-  }
-  if (cell !== '' || row.length) { row.push(cell); out.push(row); }
-  return out;
-}
-function parseXlsx(bytes) {
-  const zip = fflate.unzipSync(bytes);
-  const xml = name => new DOMParser().parseFromString(fflate.strFromU8(zip[name]), 'application/xml');
-  const all = (node, tag) => Array.from(node.getElementsByTagNameNS('*', tag));
-  const shared = zip['xl/sharedStrings.xml'] ? all(xml('xl/sharedStrings.xml'), 'si').map(si => all(si, 't').map(t => t.textContent).join('')) : [];
-  const sheet = Object.keys(zip).filter(n => /^xl\/worksheets\/[^/]+\.xml$/.test(n)).sort((a, b) => a.localeCompare(b, 'de', {numeric:true}))[0];
-  return all(xml(sheet), 'row').map(r => {
-    const out = [];
-    all(r, 'c').forEach((c, i) => {
-      const ref = (c.getAttribute('r') || '').match(/^[A-Z]+/);
-      const at = ref ? [...ref[0]].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1 : i;
-      const type = c.getAttribute('t'), v = all(c, 'v')[0];
-      out[at] = type === 'inlineStr' ? all(c, 't').map(t => t.textContent).join('') : !v ? '' : type === 's' ? shared[+v.textContent] : v.textContent;
-    });
-    return Array.from(out, x => x || '');
-  });
-}
-function load(bytes) {
-  let table;
-  if (bytes[0] === 0x50 && bytes[1] === 0x4b) table = parseXlsx(bytes);
-  else {
-    let text; try { text = new TextDecoder('utf-8', {fatal:true}).decode(bytes); } catch (e) { text = new TextDecoder('windows-1252').decode(bytes); }
-    table = parseCsv(text.replace(/^\uFEFF/, ''));
-  }
-  table = table.filter(r => r.some(c => String(c).trim() !== ''));
-  show(table);
-  try { localStorage.setItem('last', JSON.stringify({table, at:Date.now()})); } catch (e) { localStorage.removeItem('last'); }
-  loadedAt = Date.now(); draw();
-}
-function show(table) {
-  const h = table.findIndex(r => r.filter(c => String(c).trim()).length >= 2);
-  if (h < 0) throw new Error('Keine Kopfzeile gefunden');
-  header = table[h].map(c => String(c).trim()); rows = table.slice(h + 1);
-  const saved = store('cols');
-  for (const [k, [, re]] of Object.entries(FIELDS)) {
-    col[k] = header.indexOf(saved[k]);
-    if (col[k] < 0) col[k] = header.findIndex(x => re.test(x));
-  }
-  $('setup').hidden = false;
-  $('setup').open = col.status < 0 || col.lieferant < 0;
-  drawSetup(); draw();
-}
-const val = (r, k) => col[k] < 0 ? '' : String(r[col[k]] ?? '').trim();
-const groupOf = r => { if (col.status < 0) return 'u'; const v = val(r, 'status'); return statusMap[v] || guess(v); };
-function money(s) {
-  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
-  const n = parseFloat(s.replace(/[^\d.-]/g, '')); return isNaN(n) ? 0 : n;
-}
-const eur = n => n.toLocaleString('de-DE', {style:'currency', currency:'EUR'});
-const date = s => /^\d{5}(\.\d+)?$/.test(s) ? new Date(Math.round((+s - 25569) * 864e5)).toLocaleDateString('de-DE', {timeZone:'UTC', day:'2-digit', month:'2-digit', year:'numeric'}) : s;
-
-function select(label, options, value, onchange) {
-  const l = el('label', label), s = el('select');
-  options.forEach(([v, t]) => { const o = el('option', t); o.value = v; s.append(o); });
-  s.value = value; s.onchange = () => onchange(s.value); l.append(s); return l;
-}
-function drawSetup() {
-  $('cols').replaceChildren(...Object.entries(FIELDS).map(([k, [name]]) =>
-    select(name + '-Spalte', [[-1, k === 'status' ? '(keine – alles ist ungestartet)' : '(keine)'], ...header.map((h, i) => [i, h])], col[k], v => {
-      col[k] = +v; const s = store('cols'); s[k] = header[+v] || ''; store('cols', s); drawSetup(); draw();
-    })));
-  const values = col.status < 0 ? [] : [...new Set(rows.map(r => val(r, 'status')))];
-  $('map').replaceChildren(...values.map(v => select('Status „' + (v || '(leer)') + '“ zählt als', Object.entries(GROUPS), statusMap[v] || guess(v), g => {
-    statusMap[v] = g; store('statusMap', statusMap); draw();
-  })));
+function card(name, list) {
+  const d = el('details', null, 'card'), s = el('summary'), t = el('table');
+  s.append(el('span', name), el('span', list.length + '×'), el('span', money(list)));
+  list.forEach(r => { const tr = el('tr'); tr.append(el('td', date(r.datum)), el('td', tab === 'b' ? r.lieferant : r.nummer), el('td', money([r]))); t.append(tr); });
+  d.append(s, t); return d;
 }
 function draw() {
-  const by = {u:[], b:[], x:[]};
-  rows.forEach(r => by[groupOf(r)].push(r));
-  const stand = new Date(loadedAt).toLocaleString('de-DE', {dateStyle:'short', timeStyle:'short'});
-  $('info').textContent = rows.length + ' Zeilen geladen (Stand ' + stand + '), davon ' + by.x.length + ' nicht angezeigt.';
-  updateWidget(by, stand);
-  $('tiles').replaceChildren(...['u', 'b'].map(g => {
-    const t = el('button', GROUPS[g], 'tile' + (tab === g ? ' on' : ''));
-    t.append(el('b', by[g].length), el('small', col.betrag < 0 ? '' : eur(by[g].reduce((s, r) => s + money(val(r, 'betrag')), 0))));
+  $('tiles').replaceChildren(...Object.entries(GROUPS).map(([g, name]) => {
+    const list = rows.filter(r => r.g === g), t = el('button', name, 'tile' + (tab === g ? ' on' : ''));
+    t.append(el('b', list.length), el('small', money(list)));
     t.onclick = () => { tab = g; draw(); }; return t;
   }));
-  const suppliers = new Map();
-  by[tab].forEach(r => { const n = val(r, 'lieferant') || '(ohne Lieferant)'; if (!suppliers.has(n)) suppliers.set(n, []); suppliers.get(n).push(r); });
-  const cards = [...suppliers].sort((a, b) => a[0].localeCompare(b[0], 'de')).map(([name, list]) => {
-    const d = el('details', null, 'card'), s = el('summary'), t = el('table');
-    s.append(el('span', name), el('span', list.length + '×'));
-    if (col.betrag >= 0) s.append(el('span', eur(list.reduce((n, r) => n + money(val(r, 'betrag')), 0))));
-    list.forEach(r => { const tr = el('tr'); tr.append(el('td', date(val(r, 'datum'))), el('td', val(r, 'nummer')), el('td', col.betrag < 0 ? '' : eur(money(val(r, 'betrag'))))); t.append(tr); });
-    d.append(s, t); return d;
-  });
-  const flows = new Map();
-  if (tab === 'b' && col.flow >= 0) by.b.forEach(r => { const f = val(r, 'flow') || '(ohne Flow)'; flows.set(f, (flows.get(f) || 0) + 1); });
-  const flowCard = el('div', null, 'card'); flowCard.append(...[...flows].map(([f, c]) => el('div', c + '×  ' + f)));
-  if (flows.size) cards.unshift(flowCard);
-  $('list').replaceChildren(el('p', GROUPS[tab] + ': ' + suppliers.size + ' Lieferanten'), ...cards);
+  // Ungestartet nach Lieferant, in Bearbeitung nach Flow.
+  const groups = group(rows.filter(r => r.g === tab), tab === 'u' ? 'lieferant' : 'flow', tab === 'u' ? '(ohne Lieferant)' : '(ohne Flow)');
+  $('list').replaceChildren(el('p', GROUPS[tab] + ': ' + groups.length + (tab === 'u' ? ' Lieferanten' : ' Flows')), ...groups.map(([n, l]) => card(n, l)));
 }
-function updateWidget(by, stand) {
-  if (!window.Android) return;
-  const n = new Map();
-  by.b.forEach(r => { const f = val(r, 'flow') || '(ohne Flow)'; n.set(f, (n.get(f) || 0) + 1); });
-  const lines = [...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de')).map(([f, c]) => c + '×  ' + f);
-  if (lines.length > 12) lines.splice(11, lines.length, '… ' + (lines.length - 11) + ' weitere Flows');
-  Android.widget('Ungestartet: ' + by.u.length + '\nIn Bearbeitung: ' + by.b.length, lines.join('\n') + '\nStand ' + stand);
+function onData(data) {
+  if (data.error) { $('info').textContent = '⚠ ' + data.error; return; }
+  rows = data.rows; $('info').textContent = 'Stand ' + data.stand; draw();
 }
-try { const l = JSON.parse(localStorage.getItem('last')); if (l) { loadedAt = l.at; show(l.table); } } catch (e) {}
-$('file').onchange = async e => {
-  const f = e.target.files[0]; if (!f) return;
-  try { load(new Uint8Array(await f.arrayBuffer())); }
-  catch (err) { $('info').textContent = 'Datei konnte nicht gelesen werden: ' + err.message; }
-  e.target.value = '';
+$('reload').onclick = () => { $('info').textContent = 'Lade …'; Android.refresh(); };
+$('save').onclick = () => {
+  if (!/^[A-Za-z0-9-]+$/.test($('account').value.trim())) { $('info').textContent = '⚠ Nur die Kontokennung eintragen, ohne https und ohne .flowwer.de'; return; }
+  $('info').textContent = 'Lade …'; $('setup').open = false;
+  Android.save($('account').value.trim(), $('token').value, $('company').value); $('token').value = '';
 };
+const cfg = JSON.parse(Android.config());
+$('account').value = cfg.account; $('company').value = cfg.company;
+if (cfg.hasToken) { $('token').placeholder = 'gespeichert – leer lassen zum Behalten'; Android.refresh(); }
+else { $('setup').open = true; $('info').textContent = 'Bitte Zugang eintragen.'; }
 </script></body></html>

@@ -1,53 +1,59 @@
 package de.flowwer.uebersicht;
 
 import android.app.Activity;
-import android.content.Intent;
-import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
 import android.webkit.WebView;
+import org.json.JSONObject;
 
-/** Zeigt die lokale Oberfläche. Keine Internet-Berechtigung: Daten bleiben auf dem Gerät. */
+/** Zeigt die lokale Oberfläche. Netzwerkzugriff nur in Flowwer.java, nur lesend. */
 public class MainActivity extends Activity {
-    private static final int PICK = 1;
-    private ValueCallback<Uri[]> pending;
+    private WebView web;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        WebView web = new WebView(this);
+        web = new WebView(this);
         web.setFitsSystemWindows(true);
         web.getSettings().setJavaScriptEnabled(true);
-        web.getSettings().setDomStorageEnabled(true);
-        // Nur die mitgelieferte Seite wird geladen; sie reicht die Zahlen an das Widget weiter.
+        // Nur die mitgelieferte Seite wird geladen. Der Token wird nie an sie zurückgegeben.
         web.addJavascriptInterface(new Object() {
             @JavascriptInterface
-            public void widget(String counts, String suppliers) {
-                Widget.save(getApplicationContext(), counts, suppliers);
+            public String config() throws org.json.JSONException {
+                return new JSONObject().put("account", Sync.config(MainActivity.this).getString("account", ""))
+                        .put("company", Sync.config(MainActivity.this).getString("company", ""))
+                        .put("hasToken", !Sync.config(MainActivity.this).getString("token", "").isEmpty()).toString();
+            }
+
+            @JavascriptInterface
+            public void save(String account, String token, String company) {
+                android.content.SharedPreferences.Editor edit = Sync.config(MainActivity.this).edit();
+                // Nur die Kennung, damit der Token ausschließlich an *.flowwer.de gehen kann.
+                edit.putString("account", account.matches("[A-Za-z0-9-]+") ? account : "");
+                edit.putString("company", company.trim());
+                if (!token.trim().isEmpty()) edit.putString("token", token.trim());
+                edit.apply();
+                Sync.schedule(getApplicationContext());
+                refresh();
+            }
+
+            @JavascriptInterface
+            public void refresh() {
+                new Thread() {
+                    @Override
+                    public void run() {
+                        final String result = Sync.refresh(getApplicationContext());
+                        web.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                web.evaluateJavascript("onData(" + result + ")", null);
+                            }
+                        });
+                    }
+                }.start();
             }
         }, "Android");
-        web.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (pending != null) pending.onReceiveValue(null);
-                pending = callback;
-                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                startActivityForResult(Intent.createChooser(intent, "Export wählen"), PICK);
-                return true;
-            }
-        });
         setContentView(web);
         web.loadUrl("file:///android_asset/index.html");
-    }
-
-    @Override
-    protected void onActivityResult(int request, int result, Intent data) {
-        if (request != PICK || pending == null) return;
-        pending.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
-        pending = null;
     }
 }

@@ -19,16 +19,25 @@ public class Widget extends AppWidgetProvider {
         render(c, manager, manager.getAppWidgetIds(new ComponentName(c, Widget.class)));
     }
 
+    /** Alte Zahlen bleiben stehen; darunter erscheint nur der Hinweis. */
+    static void error(Context c, String note) {
+        SharedPreferences data = c.getSharedPreferences("widget", 0);
+        String old = data.getString("suppliers", "");
+        int at = old.indexOf("\n⚠");
+        save(c, data.getString("counts", "Beleg-Übersicht"), (at < 0 ? old : old.substring(0, at)) + "\n⚠ " + note);
+    }
+
     @Override
     public void onUpdate(Context c, AppWidgetManager manager, int[] ids) {
         render(c, manager, ids);
+        Sync.schedule(c);
     }
 
     private static void render(Context c, AppWidgetManager manager, int[] ids) {
         SharedPreferences data = c.getSharedPreferences("widget", 0);
         RemoteViews views = new RemoteViews(c.getPackageName(), R.layout.widget);
         views.setTextViewText(R.id.counts, data.getString("counts", "Beleg-Übersicht"));
-        views.setTextViewText(R.id.suppliers, data.getString("suppliers", "Tippen und Export laden"));
+        views.setTextViewText(R.id.suppliers, data.getString("suppliers", "Tippen und Zugang eintragen"));
         views.setOnClickPendingIntent(R.id.root,
                 PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class), FLAG_IMMUTABLE));
         for (int id : ids) manager.updateAppWidget(id, views);
