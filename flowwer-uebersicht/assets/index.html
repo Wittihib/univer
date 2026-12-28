@@ -24,7 +24,7 @@ td{border-top:1px solid #e3e5e8;padding:4px 2px}td:last-child{text-align:right}
 <script>
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
-const FIELDS = {status:['Status', /status|stufe|zustand/i], lieferant:['Lieferant', /lieferant|kreditor|supplier|firma|absender/i],
+const FIELDS = {flow:['Flow', /flow(?!wer)|workflow/i], status:['Status', /status|stufe|zustand/i], lieferant:['Lieferant', /lieferant|kreditor|supplier|firma|absender/i],
   datum:['Datum', /eingang|hochgeladen|upload|belegdatum|rechnungsdatum|datum/i], nummer:['Belegnummer', /(rechnungs|beleg).*(nr|nummer)|nummer/i],
   betrag:['Betrag', /brutto|betrag|summe|gesamt/i]};
 const GROUPS = {u:'Ungestartet', b:'In Bearbeitung', x:'Nicht anzeigen'};
@@ -138,15 +138,19 @@ function draw() {
     list.forEach(r => { const tr = el('tr'); tr.append(el('td', date(val(r, 'datum'))), el('td', val(r, 'nummer')), el('td', col.betrag < 0 ? '' : eur(money(val(r, 'betrag'))))); t.append(tr); });
     d.append(s, t); return d;
   });
+  const flows = new Map();
+  if (tab === 'b' && col.flow >= 0) by.b.forEach(r => { const f = val(r, 'flow') || '(ohne Flow)'; flows.set(f, (flows.get(f) || 0) + 1); });
+  const flowCard = el('div', null, 'card'); flowCard.append(...[...flows].map(([f, c]) => el('div', c + '×  ' + f)));
+  if (flows.size) cards.unshift(flowCard);
   $('list').replaceChildren(el('p', GROUPS[tab] + ': ' + suppliers.size + ' Lieferanten'), ...cards);
 }
 function updateWidget(by, stand) {
   if (!window.Android) return;
   const n = new Map();
-  by.u.forEach(r => { const s = val(r, 'lieferant') || '(ohne Lieferant)'; n.set(s, (n.get(s) || 0) + 1); });
-  const lines = [...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de')).map(([s, c]) => c + '×  ' + s);
-  if (lines.length > 12) lines.splice(11, lines.length, '… ' + (lines.length - 11) + ' weitere Lieferanten');
-  Android.widget('Ungestartet: ' + by.u.length + '\nIn Bearbeitung: ' + by.b.length, 'Stand ' + stand + '\n' + lines.join('\n'));
+  by.b.forEach(r => { const f = val(r, 'flow') || '(ohne Flow)'; n.set(f, (n.get(f) || 0) + 1); });
+  const lines = [...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de')).map(([f, c]) => c + '×  ' + f);
+  if (lines.length > 12) lines.splice(11, lines.length, '… ' + (lines.length - 11) + ' weitere Flows');
+  Android.widget('Ungestartet: ' + by.u.length + '\nIn Bearbeitung: ' + by.b.length, lines.join('\n') + '\nStand ' + stand);
 }
 try { const l = JSON.parse(localStorage.getItem('last')); if (l) { loadedAt = l.at; show(l.table); } } catch (e) {}
 $('file').onchange = async e => {
